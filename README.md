@@ -26,6 +26,66 @@ yarn add next react react-dom
 
 Then confirm "dev": "next dev" is in your scripts section in package.json.
 
+## 60db Provider (alongside Deepgram)
+
+This fork adds a parallel **60db** voice agent that composes 60db's separate STT + LLM + TTS endpoints to mirror Deepgram's all-in-one Agent flow.
+
+| File | Role |
+|---|---|
+| `app/utils/sixtydbAgent.ts` | Class that wires STT WS + LLM REST + TTS WS into one conversational lifecycle |
+| `app/utils/sixtydbClient.ts` | Full REST/SSE/NDJSON client — TTS sync, TTS NDJSON stream, STT batch, LLM chat (sync + streaming), voice + model discovery |
+| `app/context/SixtyDbContextProvider.tsx` | React provider mirroring `DeepgramContextProvider`'s surface |
+| `app/api/sixtydb-key/route.ts` | Server route that returns the 60db key to the browser (WS only) |
+| `app/api/sixtydb/discovery/route.ts` | Server-side proxy for `/default-voices`, `/my-voices`, `/tts/models`, `/stt/models` |
+
+Activation:
+
+```env
+# .env.local
+SIXTYDB_API_KEY="sk_live_..."
+# NEXT_PUBLIC_SIXTYDB_TTS_VOICE_ID="..."
+# NEXT_PUBLIC_SIXTYDB_LLM_MODEL="60db-tiny"
+```
+
+Then swap the provider in `app/page.tsx` / your layout:
+
+```diff
+- import { DeepgramContextProvider } from "./context/DeepgramContextProvider";
++ import { SixtyDbContextProvider as DeepgramContextProvider } from "./context/SixtyDbContextProvider";
+```
+
+The aliased import keeps every `useDeepgram()`-style hook call working — the React tree doesn't know which backend is talking.
+
+**Full 60db surface coverage** (per [docs.60db.ai](https://docs.60db.ai)):
+
+| Surface | URL | Used in |
+|---|---|---|
+| STT WS | `wss://api.60db.ai/ws/stt` | `sixtydbAgent.ts` (realtime mic) |
+| STT REST | `POST /stt` (multipart) | `sixtydbClient.sttTranscribe()` |
+| TTS WS | `wss://api.60db.ai/ws/tts` (LINEAR16 24k) | `sixtydbAgent.ts` |
+| TTS sync | `POST /tts-synthesize` | `sixtydbClient.ttsSynthesize()` |
+| TTS NDJSON | `POST /tts-stream` | `sixtydbClient.ttsStream()` |
+| LLM sync | `POST /v1/chat/completions` (`60db-tiny`) | `sixtydbAgent.ts`, `sixtydbClient.chat()` |
+| LLM SSE | same with `stream: true` | `sixtydbClient.chatStream()` |
+| Voices (public) | `GET /default-voices` | `/api/sixtydb/discovery?kind=default-voices` |
+| Voices (mine) | `GET /my-voices` | `/api/sixtydb/discovery?kind=my-voices` |
+| TTS models | `GET /tts/models` | `/api/sixtydb/discovery?kind=tts-models` |
+| STT models | `GET /stt/models` (`60db-stt-v01`) | `/api/sixtydb/discovery?kind=stt-models` |
+
+Use `SixtyDbClient` server-side (it accepts the key directly):
+
+```ts
+import { SixtyDbClient } from "@/app/utils/sixtydbClient";
+const c = new SixtyDbClient({ apiKey: process.env.SIXTYDB_API_KEY! });
+
+const { audio, sampleRate } = await c.ttsSynthesize("Hello there");
+for await (const chunk of c.ttsStream("Streaming hello")) { /* write to AudioContext */ }
+const { text } = await c.sttTranscribe(audioBlob, "clip.wav", { diarize: true });
+for await (const delta of c.chatStream([{ role: "user", content: "Hi" }])) { /* stream */ }
+```
+
+**Security:** the `/api/sixtydb-key` route currently ships the long-lived `SIXTYDB_API_KEY` to the browser (60db has no token-mint endpoint yet). Add auth gating or a server-side WS proxy before exposing the deployed URL.
+
 ## Getting started
 
 Assuming you want to develop "locally", i.e. bring-your-own-key, just set a `DEEPGRAM_API_KEY`
